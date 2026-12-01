@@ -79,4 +79,15 @@ jobs:
 
       - name: Push target branch without force
         if: steps.commit.outputs.changed == 'true'
-        run: git push origin "HEAD:$TARGET_BRANCH"
+        run: |
+          for attempt in 1 2 3; do
+            if git push origin "HEAD:$TARGET_BRANCH"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Push attempt $attempt failed; retrying after 20 seconds."
+              sleep 20
+            fi
+          done
+          echo "Public data commit was not pushed; the previous published dataset remains in place."
+          exit 1
