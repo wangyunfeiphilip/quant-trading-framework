@@ -8,3 +8,4 @@ scikit-learn==1.5.2
 statsmodels==0.14.4
 yfinance==1.7.0
 PyYAML==6.0.2
+pandas-market-calendars==5.2.4

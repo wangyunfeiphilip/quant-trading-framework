@@ -1,4 +1,7 @@
 import pandas as pd
+from types import SimpleNamespace
+
+import data.data_loader as loader
 
 from data.data_loader import (
     clean_price_data,
@@ -108,3 +111,25 @@ def test_market_dataset_staleness_uses_current_day_after_market_data_buffer() ->
 def test_market_date_helpers_handle_empty_frames_and_yfinance_end_date() -> None:
     assert latest_market_date(pd.DataFrame()) is None
     assert next_yfinance_end_date("2026-08-27") == "2026-08-28"
+
+
+def test_market_date_skips_nyse_holiday() -> None:
+    assert expected_latest_market_date("2026-11-26 15:00:00") == pd.Timestamp("2026-11-25")
+    assert expected_latest_market_date("2026-11-27 13:00:00") == pd.Timestamp("2026-11-25")
+
+
+def test_missing_batch_ticker_recovers_with_serial_retry(monkeypatch) -> None:
+    dates = pd.DatetimeIndex(["2026-11-25"], name="Date")
+    batch = pd.DataFrame({("AAPL", "Close"): [100.0]}, index=dates)
+    single = pd.DataFrame({"Close": [200.0]}, index=dates)
+    calls = []
+
+    def fake_download(**kwargs):
+        calls.append(kwargs)
+        return batch if kwargs["threads"] else single
+
+    monkeypatch.setattr(loader, "yf", SimpleNamespace(download=fake_download))
+    result = loader.download_price_data(("AAPL", "AVGO"), raw_dir=None)
+    assert set(result["ticker"]) == {"AAPL", "AVGO"}
+    assert calls[-1]["tickers"] == ["AVGO"]
+    assert calls[-1]["threads"] is False

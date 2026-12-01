@@ -8,9 +8,11 @@ from datetime import time
 import inspect
 import logging
 import threading
+import time as time_module
 
 import numpy as np
 import pandas as pd
+import pandas_market_calendars as market_calendars
 
 try:
     import yfinance as yf
@@ -187,6 +189,26 @@ def download_price_data(
         LOGGER.warning("Could not download market data for %s: %s", ticker_tuple, exc)
         return pd.DataFrame(columns=("date", "ticker", *PRICE_COLUMNS))
     long_frame = _download_to_long_frame(downloaded, ticker_tuple)
+
+    # yfinance's parallel batch can occasionally lose one symbol to a shared
+    # SQLite cookie-cache lock. Retry only missing symbols without parallelism.
+    present = set(long_frame.loc[long_frame["close"].notna(), "ticker"]) if not long_frame.empty else set()
+    for ticker in set(ticker_tuple) - present:
+        long_frame = long_frame.loc[long_frame["ticker"].ne(ticker)].copy()
+        for attempt in range(2):
+            if attempt:
+                time_module.sleep(2)
+            try:
+                single = yf.download(**{**download_kwargs, "tickers": [ticker], "threads": False})
+            except Exception as exc:
+                if is_yahoo_rate_limit_error(exc):
+                    raise
+                LOGGER.warning("Retry %s for %s failed: %s", attempt + 1, ticker, exc)
+                continue
+            recovered = _download_to_long_frame(single, (ticker,))
+            if not recovered.empty and "close" in recovered and recovered["close"].notna().any():
+                long_frame = pd.concat([long_frame, recovered], ignore_index=True)
+                break
 
     if raw_dir is not None:
         raw_path = Path(raw_dir)
@@ -492,14 +514,13 @@ def expected_latest_market_date(today: str | pd.Timestamp | None = None) -> pd.T
     if current.tzinfo is not None:
         current = current.tz_convert("America/Los_Angeles").tz_localize(None)
 
-    current_date = current.normalize()
-    if current.weekday() >= 5:
-        return (current_date - pd.tseries.offsets.BDay(1)).normalize()
-
-    data_ready_after = time(14, 0)
-    if current.time() >= data_ready_after:
-        return current_date
-    return (current_date - pd.tseries.offsets.BDay(1)).normalize()
+    cutoff = current.normalize()
+    if current.time() < time(14, 0):
+        cutoff -= pd.Timedelta(days=1)
+    sessions = market_calendars.get_calendar("NYSE").valid_days(
+        start_date=cutoff - pd.Timedelta(days=14), end_date=cutoff
+    )
+    return sessions[-1].tz_localize(None).normalize()
 
 
 def next_yfinance_end_date(today: str | pd.Timestamp | None = None) -> str:
